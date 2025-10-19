@@ -1,0 +1,381 @@
+import React, { useEffect, useRef, useState } from "react";
+
+// Royale-Lite: An ORIGINAL tower-offense web game inspired by general mechanics
+// NOT a Clash Royale clone. All art is procedural (colored rectangles).
+// Single-file React component you can drop into a Create React App or Remix route.
+
+export default function RoyaleLite() {
+  // Game constants
+  const ARENA_WIDTH = 900;
+  const ARENA_HEIGHT = 400;
+  const LANE_Y = ARENA_HEIGHT / 2;
+  const TOWER_RADIUS = 32;
+  const UNIT_SIZE = 22;
+  const STARTING_ELIXIR = 5;
+  const MAX_ELIXIR = 10;
+  const ELIXIR_RATE = 1; // per second
+
+  // Refs and state
+  const canvasRef = useRef(null);
+  const [running, setRunning] = useState(true);
+  const [playerState, setPlayerState] = useState({
+    elixir: STARTING_ELIXIR,
+    score: 0,
+    deckIndex: 0,
+    selectedCard: null,
+  });
+  const [units, setUnits] = useState([]); // array of unit objects
+  const [towers, setTowers] = useState(initTowers());
+  const [time, setTime] = useState(0);
+  const [log, setLog] = useState([]);
+
+  // Cards (original names and stats)
+  const CARDS = [
+    { id: "sapper", name: "Sapper", cost: 2, hp: 40, dmg: 6, speed: 80, color: "#6ec1a6" },
+    { id: "bruiser", name: "Bruiser", cost: 4, hp: 110, dmg: 18, speed: 50, color: "#f29f05" },
+    { id: "archer", name: "Archer", cost: 3, hp: 50, dmg: 10, speed: 90, range: 120, color: "#6b8cff" },
+    { id: "tank", name: "Tank", cost: 6, hp: 260, dmg: 28, speed: 30, color: "#ff6b6b" },
+    { id: "miner", name: "Miner", cost: 3, hp: 60, dmg: 8, speed: 110, underground: true, color: "#b48df2" },
+  ];
+
+  // Initialize towers: two towers per side + king tower
+  function initTowers() {
+    return {
+      left: {
+        top: { x: 120, y: 110, hp: 300 },
+        bot: { x: 120, y: 290, hp: 300 },
+        king: { x: 60, y: LANE_Y, hp: 500 },
+      },
+      right: {
+        top: { x: ARENA_WIDTH - 120, y: 110, hp: 300 },
+        bot: { x: ARENA_WIDTH - 120, y: 290, hp: 300 },
+        king: { x: ARENA_WIDTH - 60, y: LANE_Y, hp: 500 },
+      },
+    };
+  }
+
+  // Basic AI that deploys random cards to attack player periodically
+  useEffect(() => {
+    const interval = setInterval(() => {
+      aiDeploy();
+    }, 1800);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function aiDeploy() {
+    // pick random card and lane
+    const card = CARDS[Math.floor(Math.random() * CARDS.length)];
+    const lane = Math.random() > 0.5 ? "top" : "bot";
+    const spawnY = lane === "top" ? 110 : 290;
+    spawnUnit({
+      owner: "ai",
+      cardId: card.id,
+      x: ARENA_WIDTH - 200,
+      y: spawnY,
+      hp: card.hp,
+      dmg: card.dmg,
+      speed: card.speed,
+      range: card.range || 20,
+      color: card.color,
+    });
+  }
+
+  // Game loop
+  useEffect(() => {
+    let last = performance.now();
+    let rafId;
+    function loop(now) {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      update(dt);
+      draw();
+      rafId = requestAnimationFrame(loop);
+    }
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [units, towers, playerState, running]);
+
+  // Elixir regen and time
+  useEffect(() => {
+    const t = setInterval(() => {
+      setPlayerState((p) => ({
+        ...p,
+        elixir: Math.min(MAX_ELIXIR, Math.round((p.elixir + ELIXIR_RATE) * 10) / 10),
+      }));
+      setTime((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  function spawnUnit(spec) {
+    setUnits((u) => [
+      ...u,
+      {
+        id: Math.random().toString(36).slice(2, 9),
+        owner: spec.owner,
+        x: spec.x,
+        y: spec.y,
+        hp: spec.hp,
+        maxHp: spec.hp,
+        dmg: spec.dmg,
+        speed: spec.speed,
+        range: spec.range || 20,
+        color: spec.color,
+        cardId: spec.cardId,
+        target: null,
+      },
+    ]);
+  }
+
+  function update(dt) {
+    // Move units toward enemy side
+    setUnits((cur) => {
+      const updated = cur.map((unit) => {
+        if (unit.hp <= 0) return unit;
+        const dir = unit.owner === "player" ? 1 : -1;
+        // Move
+        const nx = unit.x + dir * unit.speed * dt;
+        unit.x = nx;
+        return unit;
+      });
+
+      // Handle collisions and attacks
+      // For each unit, find a nearby enemy unit or tower and apply damage
+      for (let u of updated) {
+        if (u.hp <= 0) continue;
+        // check for enemy units in range
+        const enemies = updated.filter((e) => e.owner !== u.owner && e.hp > 0);
+        let nearest = null;
+        let nd = Infinity;
+        for (let e of enemies) {
+          const d = Math.hypot(e.x - u.x, e.y - u.y);
+          if (d < nd) {
+            nd = d; nearest = e;
+          }
+        }
+        if (nearest && nd <= (u.range || 20) + UNIT_SIZE) {
+          // Attack enemy unit
+          nearest.hp -= u.dmg * dt * 1.5; // continuous damage scaling
+        } else {
+          // If no units, try to attack towers
+          const side = u.owner === "player" ? "right" : "left";
+          const possible = [towers[side].top, towers[side].bot, towers[side].king];
+          for (let t of possible) {
+            const d = Math.hypot(t.x - u.x, t.y - u.y);
+            if (d <= (u.range || 20) + TOWER_RADIUS + 6) {
+              // attack tower
+              t.hp -= u.dmg * dt * 1.2;
+              break;
+            }
+          }
+        }
+      }
+
+      // Remove dead units and detect tower destruction
+      const alive = updated.filter((u) => u.hp > 0);
+
+      // Update towers state if damaged
+      let towersCopy = JSON.parse(JSON.stringify(towers));
+      // check each tower for hp changes from earlier operations
+      for (let side of ["left", "right"]) {
+        for (let key of ["top", "bot", "king"]) {
+          const t = towersCopy[side][key];
+          // find damage applied by units (we mutated t earlier because we referenced towers)
+          // This code ensures tower hp updates get reflected
+          if (t.hp <= 0) {
+            // award score
+            if (!t.__destroyed) {
+              t.__destroyed = true;
+              setLog((L) => [
+                `Tower ${side}-${key} destroyed at ${new Date().toLocaleTimeString()}`,
+                ...L.slice(0, 20),
+              ]);
+              setPlayerState((ps) => ({ ...ps, score: ps.score + (side === "right" ? 1 : 0) }));
+            }
+          }
+        }
+      }
+
+      // commit potential tower hp changes
+      setTowers((prev) => {
+        const merged = { ...prev };
+        merged.left = { ...towersCopy.left };
+        merged.right = { ...towersCopy.right };
+        return merged;
+      });
+
+      return alive;
+    });
+  }
+
+  function draw() {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+
+    // Draw arena background
+    ctx.fillStyle = "#0b1223";
+    ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+
+    // draw river/center divider
+    ctx.fillStyle = "#0f2a3a";
+    ctx.fillRect(0, LANE_Y - 6, ARENA_WIDTH, 12);
+
+    // Draw towers
+    function drawTower(t, sideKey) {
+      ctx.beginPath();
+      ctx.fillStyle = sideKey === "left" ? "#7ed957" : "#ff9f9f";
+      ctx.strokeStyle = "rgba(255,255,255,0.06)";
+      ctx.lineWidth = 2;
+      ctx.arc(t.x, t.y, TOWER_RADIUS, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // hp
+      ctx.fillStyle = "white";
+      ctx.font = "12px monospace";
+      ctx.fillText(Math.max(0, Math.round(t.hp)), t.x - 14, t.y + 4);
+    }
+    drawTower(towers.left.top, "left");
+    drawTower(towers.left.bot, "left");
+    drawTower(towers.left.king, "left");
+    drawTower(towers.right.top, "right");
+    drawTower(towers.right.bot, "right");
+    drawTower(towers.right.king, "right");
+
+    // Draw units
+    units.forEach((u) => {
+      ctx.fillStyle = u.color || "#fff";
+      ctx.fillRect(u.x - UNIT_SIZE / 2, u.y - UNIT_SIZE / 2, UNIT_SIZE, UNIT_SIZE);
+      // hp bar
+      ctx.fillStyle = "rgba(0,0,0,0.4)";
+      ctx.fillRect(u.x - UNIT_SIZE / 2, u.y - UNIT_SIZE / 2 - 8, UNIT_SIZE, 4);
+      ctx.fillStyle = "#22c55e";
+      const hpW = Math.max(0, (u.hp / u.maxHp) * UNIT_SIZE);
+      ctx.fillRect(u.x - UNIT_SIZE / 2, u.y - UNIT_SIZE / 2 - 8, hpW, 4);
+    });
+  }
+
+  // User actions: click to place a card in lane
+  function handleCanvasClick(e) {
+    const rect = canvasRef.current.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    // don't allow placing in enemy half
+    if (x < ARENA_WIDTH / 2 - 40) {
+      // place player's unit
+      const card = CARDS[playerState.deckIndex];
+      if (playerState.elixir >= card.cost) {
+        setPlayerState((p) => ({ ...p, elixir: +(p.elixir - card.cost).toFixed(1) }));
+        spawnUnit({
+          owner: "player",
+          cardId: card.id,
+          x: 200,
+          y: y < ARENA_HEIGHT / 2 ? 110 : 290,
+          hp: card.hp,
+          dmg: card.dmg,
+          speed: card.speed,
+          range: card.range || 20,
+          color: card.color,
+        });
+      } else {
+        setLog((L) => ["Not enough elixir", ...L.slice(0, 20)]);
+      }
+    }
+  }
+
+  function cycleCard(dir) {
+    setPlayerState((p) => ({ ...p, deckIndex: (p.deckIndex + dir + CARDS.length) % CARDS.length }));
+  }
+
+  function resetGame() {
+    setUnits([]);
+    setTowers(initTowers());
+    setPlayerState({ elixir: STARTING_ELIXIR, score: 0, deckIndex: 0, selectedCard: null });
+    setLog([]);
+    setTime(0);
+  }
+
+  // Quick controls
+  useEffect(() => {
+    function key(e) {
+      if (e.key === " ") {
+        e.preventDefault();
+        cycleCard(1);
+      }
+      if (e.key === "r") resetGame();
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+
+  // Small UI
+  return (
+    <div className="p-4" style={{ fontFamily: "Inter, system-ui, sans-serif" }}>
+      <h2 className="text-2xl mb-2">Royale‑Lite — Playable (Original)</h2>
+      <div className="flex gap-4">
+        <div>
+          <canvas
+            ref={canvasRef}
+            width={ARENA_WIDTH}
+            height={ARENA_HEIGHT}
+            onClick={handleCanvasClick}
+            style={{ borderRadius: 12, cursor: "crosshair", background: "#081022" }}
+          />
+          <div className="mt-2 flex items-center gap-2">
+            <div className="p-2 rounded-lg" style={{ background: "rgba(255,255,255,0.03)" }}>
+              <strong>Elixir</strong>: {playerState.elixir}
+            </div>
+            <div className="p-2 rounded-lg" style={{ background: "rgba(255,255,255,0.03)" }}>
+              <strong>Selected Card</strong>: {CARDS[playerState.deckIndex].name} ({CARDS[playerState.deckIndex].cost})
+            </div>
+            <button onClick={() => cycleCard(1)} className="px-3 py-1 rounded bg-white/5">Next Card (space)</button>
+            <button onClick={resetGame} className="px-3 py-1 rounded bg-white/5">Reset (r)</button>
+          </div>
+          <div className="mt-2 text-sm text-gray-300">
+            Click on your half (left) to deploy the currently selected card. Enemy AI deploys automatically. This is a compact prototype — wants balancing and polish!
+          </div>
+        </div>
+
+        <div style={{ width: 320 }}>
+          <div style={{ marginBottom: 12 }}>
+            <h3 className="text-lg">Deck</h3>
+            <div className="flex gap-2 flex-wrap">
+              {CARDS.map((c, i) => (
+                <div key={c.id} className="p-2 rounded" style={{ background: "rgba(255,255,255,0.03)", minWidth: 120 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <div style={{ width: 28, height: 28, background: c.color, borderRadius: 6 }} />
+                    <div>
+                      <div style={{ fontWeight: 700 }}>{c.name}</div>
+                      <div style={{ fontSize: 12 }}>Cost: {c.cost} · HP: {c.hp} · DMG: {c.dmg}</div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ marginBottom: 12 }}>
+            <h3 className="text-lg">Towers</h3>
+            <div style={{ fontSize: 13 }}>
+              <div>Left King: {Math.max(0, Math.round(towers.left.king.hp))}</div>
+              <div>Right King: {Math.max(0, Math.round(towers.right.king.hp))}</div>
+              <div>Left score (you destroy right towers): {playerState.score}</div>
+            </div>
+          </div>
+
+          <div>
+            <h3 className="text-lg">Recent Log</h3>
+            <div style={{ maxHeight: 180, overflow: "auto", background: "rgba(255,255,255,0.02)", padding: 8, borderRadius: 6 }}>
+              {log.length === 0 ? <div className="text-sm text-gray-400">No events yet — fight!</div> : log.map((l, i) => <div key={i} className="text-sm">{l}</div>)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-4 text-xs text-gray-400">Notes: This is a starting prototype — add networking for multiplayer, sound, animations, and art. All assets here are original and procedural.</div>
+    </div>
+  );
+}
